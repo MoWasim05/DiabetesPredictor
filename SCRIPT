@@ -1,0 +1,143 @@
+%% Test-set graphs for all five models + Excel predictions (Logistic & Boost Deeper)
+% Uses the workspace from main.m; runs main.m first if it has been cleared.
+if ~all(cellfun(@(n) evalin("base", "exist('" + n + "','var')") == 1, ...
+        {'models','names','Xva','Xte','yva','yte','mu','sigma'}))
+    main        % retrains the models (same random seed)
+end
+
+if ~exist("results", "dir")
+    mkdir("results");
+end
+
+K = numel(names);
+Ava = (toMatrix(Xva) - mu) ./ sigma;
+Ate = (toMatrix(Xte) - mu) ./ sigma;
+pTe = zeros(numel(yte), K);
+thr = zeros(K,1);
+res = zeros(K,5);                % ROC AUC, PR AUC, Recall, Precision, F1
+grid_t = 0.05:0.01:0.80;
+
+for k = 1:K
+    if k == 1, dv = Ava; dt = Ate; else, dv = Xva; dt = Xte; end
+    pv = scoreOf(models{k}, dv);
+    pTe(:,k) = scoreOf(models{k}, dt);
+    f1 = arrayfun(@(t) f1At(yva, pv >= t), grid_t);   % threshold from validation
+    [~, i] = max(f1);  thr(k) = grid_t(i);
+
+    [~,~,~,res(k,1)] = perfcurve(yte, pTe(:,k), 1);
+    [r, pr] = perfcurve(yte, pTe(:,k), 1, "XCrit","reca", "YCrit","prec");
+    ok = ~isnan(pr);  res(k,2) = trapz(r(ok), pr(ok));
+    yhat = pTe(:,k) >= thr(k);
+    res(k,3) = sum(yhat & yte == 1) / sum(yte == 1);
+    res(k,4) = sum(yhat & yte == 1) / max(sum(yhat), 1);
+    res(k,5) = f1At(yte, yhat);
+end
+
+testTable = array2table([thr res], 'VariableNames', ...
+    ["Threshold","ROC_AUC","PR_AUC","Recall","Precision","F1"]);
+testTable = addvars(testTable, names, 'Before',1, 'NewVariableNames',"Model");
+disp(testTable)
+writetable(testTable, fullfile("results","test_all_models.csv"))
+
+% ROC curves
+figure; hold on; grid on
+for k = 1:K
+    [fpr, tpr] = perfcurve(yte, pTe(:,k), 1);
+    plot(fpr, tpr, "LineWidth",1.5)
+end
+plot([0 1],[0 1],"k--")
+legend([names + " (" + compose("%.3f", res(:,1)) + ")"; "Random"], "Location","southeast")
+xlabel("False positive rate"); ylabel("True positive rate"); title("Test set: ROC curves")
+exportgraphics(gcf, fullfile("results","test_roc_all.png"))
+
+% Precision-recall curves
+figure; hold on; grid on
+for k = 1:K
+    [r, pr] = perfcurve(yte, pTe(:,k), 1, "XCrit","reca", "YCrit","prec");
+    plot(r, pr, "LineWidth",1.5)
+end
+yline(mean(yte), "k--")
+legend([names + " (" + compose("%.3f", res(:,2)) + ")"; "Random"], "Location","northeast")
+xlabel("Recall"); ylabel("Precision"); title("Test set: precision-recall curves")
+exportgraphics(gcf, fullfile("results","test_pr_all.png"))
+
+% AUC and threshold metrics
+plotBars(res(:,1:2), names, ["ROC AUC","PR AUC"], "Test set: AUC by model", "test_auc_all.png")
+plotBars(res(:,3:5), names, ["Recall","Precision","F1"], ...
+    "Test set: each model at its own threshold", "test_metrics_all.png")
+
+% Confusion matrices: one full-size figure per model
+labels = ["No diabetes","Diabetes"];
+files = ["logistic","tree","bagged","boost_shallow","boost_deeper"];
+for k = 1:K
+    figure("Position",[100 100 900 600])
+    confusionchart(categorical(yte,[0 1],labels), ...
+        categorical(double(pTe(:,k) >= thr(k)),[0 1],labels), ...
+        "RowSummary","row-normalized", "ColumnSummary","column-normalized", ...
+        "Title","Test set: " + names(k));
+    exportgraphics(gcf, fullfile("results","confusion_" + files(k) + ".png"))
+end
+
+% Export test-set predictions to Excel for Logistic (k=1) and Boost Deeper (k=5)
+excelFile = fullfile("results", "test_predictions_logistic_boost_deeper.xlsx");
+if isfile(excelFile)
+    delete(excelFile);   % avoids stale sheets when re-running
+end
+selectedIdx = [1, 5];
+sheetNames  = ["Logistic", "Boost_Deeper"];
+
+for idx = 1:numel(selectedIdx)
+    k = selectedIdx(idx);
+    prob = pTe(:, k);
+    predNum = double(prob >= thr(k));
+
+    if istable(Xte)
+        predTable = Xte;
+    else
+        predTable = array2table(toMatrix(Xte));
+    end
+
+    predTable.Actual_Num      = yte(:);
+    predTable.Actual_Label    = string(categorical(yte(:), [0 1], labels));
+    predTable.Predicted_Prob  = round(prob(:), 4);
+    predTable.Threshold_Used  = repmat(thr(k), height(predTable), 1);
+    predTable.Predicted_Num   = predNum(:);
+    predTable.Predicted_Label = string(categorical(predNum(:), [0 1], labels));
+    predTable.Correct         = (predNum(:) == yte(:));
+
+    writetable(predTable, excelFile, "Sheet", sheetNames(idx));
+end
+
+fprintf("Saved Excel predictions to %s\n", excelFile);
+
+%% Local functions
+function p = scoreOf(model, data)
+    [~, s] = predict(model, data);
+    p = s(:, model.ClassNames == 1);
+end
+
+function f = f1At(y, yhat)
+    tp = sum(y == 1 & yhat);
+    f = 2*tp / max(sum(y == 1) + sum(yhat), 1);
+end
+
+function A = toMatrix(Z)
+    if istable(Z)
+        parts = cell(1, width(Z));
+        for k = 1:width(Z)
+            v = Z{:,k};
+            if iscategorical(v), parts{k} = dummyvar(v); else, parts{k} = v; end
+        end
+        A = [parts{:}];
+    else
+        A = Z;
+    end
+end
+
+function plotBars(values, names, series, plotTitle, fileName)
+    figure
+    bar(values); ylim([0 1]); grid on
+    xticks(1:numel(names)); xticklabels(names)
+    legend(series, "Location","northwest"); title(plotTitle)
+    exportgraphics(gcf, fullfile("results",fileName))
+end
