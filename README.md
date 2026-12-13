@@ -7,7 +7,7 @@ MATLAB machine-learning project to predict diabetes mellitus from ICU patient re
 - **Statistics and Machine Learning Toolbox**.
 
 ## Dataset
-Download the WiDS 2021 CSV files and place them in the `dataset/` folder:
+Download the CSV files and place them in the `dataset/` folder:
 - `TrainingWiDS2021.csv`
 - `UnlabeledWiDS2021.csv`
 - `SolutionTemplateWiDS2021.csv` (for the competition submission)
