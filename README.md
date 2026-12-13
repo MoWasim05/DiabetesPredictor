@@ -1,4 +1,4 @@
-# ICU Diabetes Prediction (WiDS 2021)
+# ICU Diabetes Prediction
 
 MATLAB machine-learning project to predict diabetes mellitus from ICU patient records.
 
